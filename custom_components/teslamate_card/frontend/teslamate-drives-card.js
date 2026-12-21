@@ -17,6 +17,9 @@
  *   scale: 1.1                 # optional size factor
  *   language: en               # optional: en or pl (default: Home Assistant's language)
  *   map_theme: auto            # optional: auto, light or dark map (OpenStreetMap tiles, darkened in dark mode)
+ *   entity: device_tracker.car # optional: a small map with the car's current position at the top
+ *   map_height: 180            # optional, height of that map in pixels
+ *   map_zoom: 15               # optional, its zoom level
  *   min_width / max_width      # optional
  *
  * Part of ha-teslamate-card, GPL-3.0. Bundles Leaflet 1.9.4 (BSD-2-Clause).
@@ -47,7 +50,7 @@ const I18N = {
     fullscreen: "Full screen", distance: "Distance", duration: "Duration", avg: "Avg speed", max: "Max speed", energy: "Energy",
     consumption: "Consumption", battery: "Battery", range: "Range used", outside: "Outside", inside: "Inside", climb: "Ascent / descent",
     powermax: "Max power", regen: "Max regen", odometer: "Odometer", from: "From", to: "To", speed: "Speed", power: "Power",
-    elevation: "Elevation", not_configured: "The TeslaMate database is not configured. Add the TeslaMate Drives Card integration.",
+    elevation: "Elevation", nopos: "No position", not_configured: "The TeslaMate database is not configured. Add the TeslaMate Drives Card integration.",
     error: "Cannot read drives", min: "min", h: "h", unknown: "Unknown place", retry: "Retry",
   },
   pl: {
@@ -57,7 +60,7 @@ const I18N = {
     duration: "Czas", avg: "Śr. prędkość", max: "Maks. prędkość", energy: "Energia", consumption: "Zużycie", battery: "Bateria",
     range: "Zużyty zasięg", outside: "Na zewnątrz", inside: "Wewnątrz", climb: "Podjazdy / zjazdy", powermax: "Maks. moc",
     regen: "Maks. rekuperacja", odometer: "Przebieg", from: "Skąd", to: "Dokąd", speed: "Prędkość", power: "Moc",
-    elevation: "Wysokość", not_configured: "Nie skonfigurowano bazy TeslaMate. Dodaj integrację TeslaMate Drives Card.",
+    elevation: "Wysokość", nopos: "Brak pozycji", not_configured: "Nie skonfigurowano bazy TeslaMate. Dodaj integrację TeslaMate Drives Card.",
     error: "Nie można odczytać przejazdów", min: "min", h: "godz.", unknown: "Nieznane miejsce", retry: "Ponów",
   },
 };
@@ -171,8 +174,22 @@ const STYLE = String.raw`
   .fbody { flex: 1 1 auto; display: flex; min-height: 0; }
   .map { flex: 1 1 auto; position: relative; min-width: 0; background: #ddd; }
   .map .lf { position: absolute; inset: 0; background: #e9e9e9; }
-  .map .lf.dark { background: #1b1b1b; }
-  .map .lf.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.88) saturate(0.6); }
+  .lf.dark { background: #1b1b1b !important; }
+  .lf.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.88) saturate(0.6); }
+  .mini { position: relative; height: calc(var(--mh, 180px) * var(--k)); margin: 0 0 calc(6px * var(--k)); border-radius: calc(10px * var(--k));
+          overflow: hidden; border: 1px solid var(--divider-color); isolation: isolate; }
+  .mini .lf { position: absolute; inset: 0; background: #e9e9e9; }
+  .mini .nopos { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 500;
+                 color: var(--secondary-text-color); font-size: 0.9em; background: var(--secondary-background-color); }
+  .mini .nopos[hidden] { display: none; }
+  .mini .where { position: absolute; left: calc(8px * var(--k)); top: calc(8px * var(--k)); z-index: 500; max-width: 70%;
+                 padding: 2px calc(10px * var(--k)); border-radius: 999px; font-size: 0.85em; line-height: 1.8; white-space: nowrap;
+                 overflow: hidden; text-overflow: ellipsis; background: var(--card-background-color, #fff); color: var(--primary-text-color);
+                 box-shadow: 0 1px 4px rgba(0,0,0,.3); }
+  .mini .where:empty { display: none; }
+  .carpin { width: 30px; height: 30px; border-radius: 50%; background: var(--primary-color); border: 3px solid #fff; box-sizing: border-box;
+            box-shadow: 0 1px 6px rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; color: #fff; }
+  .carpin ha-icon { --mdc-icon-size: 16px; }
   .panel { width: 360px; flex: none; overflow-y: auto; padding: 12px 14px 20px; box-sizing: border-box;
            background: var(--card-background-color, var(--ha-card-background, #fff)); border-left: 1px solid var(--divider-color); }
   @media (max-width: 820px) {
@@ -216,6 +233,12 @@ class TeslaMateDrivesCard extends HTMLElement {
   setConfig(config) {
     this._config = { ...(config || {}) };
     this._built = false;
+    this._entState = undefined;
+    this._pin = null;
+    this._pinAt = null;
+    if (this._mini) this._mini.remove();
+    this._mini = null;
+    if (this._miniRo) this._miniRo.disconnect();
     this._drives = [];
     this._summary = null;
     this._more = false;
@@ -228,7 +251,12 @@ class TeslaMateDrivesCard extends HTMLElement {
     const first = !this._hass;
     this._hass = hass;
     if (first || !this._built) this._update(true);
-    if (this._map && this._darkKey !== this._dark()) this._setTiles();
+    if (this._darkKey !== undefined && this._darkKey !== this._dark()) this._setTiles();
+    const ent = this._config && this._config.entity;
+    if (ent && hass.states[ent] !== this._entState) {
+      this._entState = hass.states[ent];
+      this._updateMini();
+    }
   }
 
   connectedCallback() {
@@ -365,6 +393,7 @@ class TeslaMateDrivesCard extends HTMLElement {
     this.shadowRoot.innerHTML = "<style>" + STYLE + "</style>" +
       '<ha-card><div class="inner">' +
       '<div class="head"><div class="title">' + esc(cfg.title || this.t("title")) + '</div><div class="chips"></div></div>' +
+      (cfg.entity ? '<div class="mini"><div class="lf"></div><div class="where"></div><div class="nopos" hidden>' + esc(this.t("nopos")) + "</div></div>" : "") +
       '<div class="list"><div class="msg">' + esc(this.t("loading")) + "</div></div>" +
       '<button class="moreb" hidden>' + esc(this.t("more")) + "</button>" +
       "</div></ha-card>" +
@@ -412,6 +441,72 @@ class TeslaMateDrivesCard extends HTMLElement {
     dlg.querySelector(".legend").innerHTML = SPEED_BANDS.map(([max, c], i) =>
       '<i style="background:' + c + '"></i>' + (i < SPEED_BANDS.length - 1 ? "<span>" + max + "</span>" : "")).join("") + "<span>km/h</span>";
     this._built = true;
+    if (this._mini) this._mini.remove();
+    if (this._miniRo) this._miniRo.disconnect();
+    this._mini = null;
+    this._pin = null;
+    this._pinAt = null;
+    if (cfg.entity) {
+      this.style.setProperty("--mh", clamp(num(cfg.map_height) ?? 180, 80, 600) + "px");
+      loadLeaflet().then((lib) => {
+        this._lib = this._lib || lib;
+        this._initMini();
+      }).catch(() => {});
+    }
+  }
+
+  // ---- small map with the car's current position ---------------------------------
+  _leafletCss() {
+    if (!this.shadowRoot.querySelector("style[data-leaflet]")) {
+      const st = document.createElement("style");
+      st.dataset.leaflet = "";
+      st.textContent = this._lib.css;
+      this.shadowRoot.prepend(st);
+    }
+  }
+
+  _initMini() {
+    const box = this.shadowRoot && this.shadowRoot.querySelector(".mini .lf");
+    if (!box || this._mini) return;
+    const { L } = this._lib;
+    this._leafletCss();
+    this._mini = L.map(box, { zoomControl: false, attributionControl: true, scrollWheelZoom: false, preferCanvas: true });
+    this._mini.attributionControl.setPrefix(false);
+    this._miniRo = new ResizeObserver(() => this._mini && this._mini.invalidateSize());
+    this._miniRo.observe(box);
+    this._setTiles();
+    this._updateMini(true);
+  }
+
+  _updateMini(recenter) {
+    const m = this._mini;
+    if (!m) return;
+    const { L } = this._lib;
+    const id = this._config.entity;
+    const st = this._hass && this._hass.states[id];
+    const a = (st && st.attributes) || {};
+    const lat = num(a.latitude), lon = num(a.longitude);
+    const mini = this.shadowRoot.querySelector(".mini");
+    mini.querySelector(".nopos").hidden = lat !== null && lon !== null;
+    let where = "";
+    if (st && !["unknown", "unavailable", "not_home"].includes(st.state)) {
+      where = this._hass.formatEntityState ? this._hass.formatEntityState(st) : st.state;
+    }
+    mini.querySelector(".where").textContent = where;
+    if (lat === null || lon === null) return;
+    const ll = [lat, lon];
+    if (!this._pin) {
+      const icon = L.divIcon({ className: "", html: '<div class="carpin"><ha-icon icon="mdi:car"></ha-icon></div>', iconSize: [30, 30], iconAnchor: [15, 15] });
+      this._pin = L.marker(ll, { icon, keyboard: false }).addTo(m);
+      this._pin.on("click", () => this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: id }, bubbles: true, composed: true })));
+      m.setView(ll, clamp(num(this._config.map_zoom) ?? 15, 3, 19));
+      this._pinAt = ll;
+      return;
+    }
+    const moved = this._pinAt && (Math.abs(this._pinAt[0] - lat) > 1e-6 || Math.abs(this._pinAt[1] - lon) > 1e-6);
+    this._pin.setLatLng(ll);
+    if (recenter || moved) m.panTo(ll, { animate: true });
+    this._pinAt = ll;
   }
 
   _renderList() {
@@ -495,14 +590,9 @@ class TeslaMateDrivesCard extends HTMLElement {
   }
 
   _ensureMap() {
-    const { L, css } = this._lib;
+    const { L } = this._lib;
     const dlg = this._el.dialog;
-    if (!this.shadowRoot.querySelector("style[data-leaflet]")) {
-      const st = document.createElement("style");
-      st.dataset.leaflet = "";
-      st.textContent = css;
-      this.shadowRoot.prepend(st);
-    }
+    this._leafletCss();
     if (!this._map) {
       const box = dlg.querySelector(".lf");
       this._map = L.map(box, { zoomControl: true, attributionControl: true, preferCanvas: true });
@@ -514,18 +604,21 @@ class TeslaMateDrivesCard extends HTMLElement {
     return L;
   }
 
+  // OpenStreetMap's standard tiles on both maps; in dark mode they are darkened with a CSS filter
   _setTiles() {
     const { L } = this._lib || {};
-    if (!L || !this._map) return;
+    if (!L) return;
     const dark = this._dark();
     this._darkKey = dark;
-    if (this._tiles) this._tiles.remove();
-    // OpenStreetMap's standard tiles; in dark mode they are darkened with a CSS filter
-    this._tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
-    }).addTo(this._map);
-    this._map.getContainer().classList.toggle("dark", dark);
+    for (const [map, key] of [[this._map, "_tiles"], [this._mini, "_miniTiles"]]) {
+      if (!map) continue;
+      if (this[key]) this[key].remove();
+      this[key] = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
+      }).addTo(map);
+      map.getContainer().classList.toggle("dark", dark);
+    }
   }
 
   _renderFull() {
