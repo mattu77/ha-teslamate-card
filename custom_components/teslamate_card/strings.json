@@ -1,0 +1,24 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "TeslaMate Drives Card",
+        "description": "The card reads drives straight from TeslaMate's PostgreSQL database (read-only). Enter how to reach it.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "database": "Database",
+          "username": "Username",
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Cannot connect to the database (check host, port, username and password).",
+      "no_cars": "Connected, but there are no cars in the TeslaMate database."
+    },
+    "abort": {
+      "single_instance_allowed": "Already set up."
+    }
+  }
+}

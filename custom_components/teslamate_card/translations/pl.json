@@ -1,0 +1,24 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "TeslaMate Drives Card",
+        "description": "Karta czyta przejazdy bezpośrednio z bazy PostgreSQL TeslaMate (tylko odczyt). Podaj, jak się z nią połączyć.",
+        "data": {
+          "host": "Host",
+          "port": "Port",
+          "database": "Baza danych",
+          "username": "Użytkownik",
+          "password": "Hasło"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Nie można połączyć się z bazą (sprawdź host, port, użytkownika i hasło).",
+      "no_cars": "Połączono, ale w bazie TeslaMate nie ma samochodów."
+    },
+    "abort": {
+      "single_instance_allowed": "Już skonfigurowano."
+    }
+  }
+}
