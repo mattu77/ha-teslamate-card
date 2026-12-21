@@ -615,6 +615,9 @@ class TeslaMateDrivesCard extends HTMLElement {
       if (this[key]) this[key].remove();
       this[key] = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
         maxZoom: 19,
+        // Home Assistant pages send no Referer, and OpenStreetMap refuses tile requests without
+        // one; the tiles send just the origin (their usage policy asks for a valid Referer)
+        referrerPolicy: "strict-origin-when-cross-origin",
         attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>',
       }).addTo(map);
       map.getContainer().classList.toggle("dark", dark);
