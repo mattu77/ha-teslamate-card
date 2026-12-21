@@ -50,7 +50,7 @@ const I18N = {
     fullscreen: "Full screen", distance: "Distance", duration: "Duration", avg: "Avg speed", max: "Max speed", energy: "Energy",
     consumption: "Consumption", battery: "Battery", range: "Range used", outside: "Outside", inside: "Inside", climb: "Ascent / descent",
     powermax: "Max power", regen: "Max regen", odometer: "Odometer", from: "From", to: "To", speed: "Speed", power: "Power",
-    elevation: "Elevation", nopos: "No position", not_configured: "The TeslaMate database is not configured. Add the TeslaMate Drives Card integration.",
+    elevation: "Elevation", nopos: "No position", now: "Current position", updated: "updated", not_configured: "The TeslaMate database is not configured. Add the TeslaMate Drives Card integration.",
     error: "Cannot read drives", min: "min", h: "h", unknown: "Unknown place", retry: "Retry",
   },
   pl: {
@@ -60,7 +60,7 @@ const I18N = {
     duration: "Czas", avg: "Śr. prędkość", max: "Maks. prędkość", energy: "Energia", consumption: "Zużycie", battery: "Bateria",
     range: "Zużyty zasięg", outside: "Na zewnątrz", inside: "Wewnątrz", climb: "Podjazdy / zjazdy", powermax: "Maks. moc",
     regen: "Maks. rekuperacja", odometer: "Przebieg", from: "Skąd", to: "Dokąd", speed: "Prędkość", power: "Moc",
-    elevation: "Wysokość", nopos: "Brak pozycji", not_configured: "Nie skonfigurowano bazy TeslaMate. Dodaj integrację TeslaMate Drives Card.",
+    elevation: "Wysokość", nopos: "Brak pozycji", now: "Aktualna pozycja", updated: "aktualizacja", not_configured: "Nie skonfigurowano bazy TeslaMate. Dodaj integrację TeslaMate Drives Card.",
     error: "Nie można odczytać przejazdów", min: "min", h: "godz.", unknown: "Nieznane miejsce", retry: "Ponów",
   },
 };
@@ -223,6 +223,8 @@ const STYLE = String.raw`
   .busy { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 600;
           color: var(--secondary-text-color); background: rgba(0,0,0,0.05); }
   .busy[hidden] { display: none; }
+  dialog.live .panel, dialog.live .legend, dialog.live .fbtn[data-a="older"], dialog.live .fbtn[data-a="newer"] { display: none; }
+  .mini .lf { cursor: pointer; }
 `;
 
 class TeslaMateDrivesCard extends HTMLElement {
@@ -256,6 +258,7 @@ class TeslaMateDrivesCard extends HTMLElement {
     if (ent && hass.states[ent] !== this._entState) {
       this._entState = hass.states[ent];
       this._updateMini();
+      if (this._mode === "live" && this._fullOpen()) this._renderLive(false);
     }
   }
 
@@ -474,6 +477,7 @@ class TeslaMateDrivesCard extends HTMLElement {
     this._mini.attributionControl.setPrefix(false);
     this._miniRo = new ResizeObserver(() => this._mini && this._mini.invalidateSize());
     this._miniRo.observe(box);
+    this._mini.on("click", () => this._openLive());
     this._setTiles();
     this._updateMini(true);
   }
@@ -498,7 +502,7 @@ class TeslaMateDrivesCard extends HTMLElement {
     if (!this._pin) {
       const icon = L.divIcon({ className: "", html: '<div class="carpin"><ha-icon icon="mdi:car"></ha-icon></div>', iconSize: [30, 30], iconAnchor: [15, 15] });
       this._pin = L.marker(ll, { icon, keyboard: false }).addTo(m);
-      this._pin.on("click", () => this.dispatchEvent(new CustomEvent("hass-more-info", { detail: { entityId: id }, bubbles: true, composed: true })));
+      this._pin.on("click", () => this._openLive());
       m.setView(ll, clamp(num(this._config.map_zoom) ?? 15, 3, 19));
       this._pinAt = ll;
       return;
@@ -557,6 +561,47 @@ class TeslaMateDrivesCard extends HTMLElement {
     return !!(this._el && this._el.dialog && this._el.dialog.open);
   }
 
+  // the small map, full-window: the car's current position, following it live
+  async _openLive() {
+    const dlg = this._el && this._el.dialog;
+    if (!dlg || !this._lib) return;
+    this._wanted = null;
+    this._mode = "live";
+    this._current = null;
+    dlg.classList.add("live");
+    dlg.querySelector(".busy").hidden = true;
+    if (!dlg.open) dlg.showModal();
+    this._renderLive(true);
+  }
+
+  _renderLive(recenter) {
+    const dlg = this._el.dialog;
+    const L = this._ensureMap();
+    const id = this._config.entity;
+    const st = this._hass && this._hass.states[id];
+    const a = (st && st.attributes) || {};
+    const lat = num(a.latitude), lon = num(a.longitude);
+    dlg.querySelector(".f1").textContent = a.friendly_name ? a.friendly_name + " · " + this.t("now") : this.t("now");
+    const where = st && !["unknown", "unavailable"].includes(st.state)
+      ? (this._hass.formatEntityState ? this._hass.formatEntityState(st) : st.state) : "";
+    const when = st && st.last_updated ? this.t("updated") + " " + this.time(st.last_updated) : "";
+    dlg.querySelector(".f2").textContent = [where, when].filter(Boolean).join(" · ");
+    if (recenter) this._layer.clearLayers();
+    if (lat === null || lon === null) return;
+    const ll = [lat, lon];
+    if (recenter || !this._livePin || !this._layer.hasLayer(this._livePin)) {
+      const icon = L.divIcon({ className: "", html: '<div class="carpin"><ha-icon icon="mdi:car"></ha-icon></div>', iconSize: [30, 30], iconAnchor: [15, 15] });
+      this._livePin = L.marker(ll, { icon, keyboard: false }).addTo(this._layer);
+      requestAnimationFrame(() => {
+        this._map.invalidateSize();
+        this._map.setView(ll, 16);
+      });
+    } else {
+      this._livePin.setLatLng(ll);
+      this._map.panTo(ll, { animate: true });
+    }
+  }
+
   async _openFull(id) {
     const dlg = this._el && this._el.dialog;
     if (!dlg) return;
@@ -586,6 +631,8 @@ class TeslaMateDrivesCard extends HTMLElement {
     busy.textContent = this.t("loading");
     this._current = drive;
     this._lib = lib;
+    this._mode = "drive";
+    dlg.classList.remove("live");
     this._renderFull();
   }
 
@@ -762,8 +809,10 @@ class TeslaMateDrivesCard extends HTMLElement {
 
   _closeFull() {
     this._wanted = null;
+    this._mode = null;
     const dlg = this._el && this._el.dialog;
     if (!dlg) return;
+    dlg.classList.remove("live");
     if (document.fullscreenElement === dlg) document.exitFullscreen().catch(() => {});
     if (dlg.open) dlg.close();
   }
