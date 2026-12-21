@@ -7,7 +7,14 @@ in a full-window view: the route on a map coloured by speed, start and end, the 
 (distance, duration, average and top speed, energy, consumption, battery, range used,
 temperatures, ascent and descent, power and regeneration, odometer) and speed / power /
 elevation / battery charts; moving over a chart moves a marker along the route. Arrows switch to
-the previous or next drive.
+the previous or next drive. Optionally a small map at the top shows the car's current position;
+clicking it opens it full-window, following the car live.
+
+![Drives card](docs/card.png)
+
+![A drive in the full-window view](docs/drive.jpg)
+
+*(Screenshots with made-up drives.)*
 
 The integration reads TeslaMate's PostgreSQL database directly and read-only (every connection
 uses `default_transaction_read_only`). No other service (Grafana, an API) is needed. The map
@@ -65,7 +72,13 @@ summary_days: 7        # optional, period of the totals in the header (0 hides t
 scale: 1.1             # optional size factor
 language: en           # optional: en or pl (default: Home Assistant's language)
 map_theme: auto        # optional: auto, light or dark
+entity: device_tracker.my_car   # optional: small map with the car's current position (click: full window)
+map_height: 180        # optional, height of that map in pixels
+map_zoom: 15           # optional, its zoom level
 ```
+
+The maps use OpenStreetMap's standard tiles (darkened in dark mode). Their tile requests carry
+your Home Assistant address as Referer, as OpenStreetMap's tile usage policy requires.
 
 Energy uses TeslaMate's own formula: range used (rated or ideal, as set in TeslaMate) × the car's
 efficiency. Dates are shown in the time zone selected in your Home Assistant profile.
