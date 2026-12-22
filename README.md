@@ -75,6 +75,8 @@ map_theme: auto        # optional: auto, light or dark
 entity: device_tracker.my_car   # optional: small map with the car's current position (click: full window)
 map_height: 180        # optional, height of that map in pixels
 map_zoom: 15           # optional, its zoom level
+heading_entity: sensor.my_car_heading   # optional: the car is drawn as an arrow pointing this way
+                       # (default: sensor.<tracker name>_heading, which TeslaMate's MQTT discovery creates)
 ```
 
 The maps use OpenStreetMap's standard tiles (darkened in dark mode). Their tile requests carry

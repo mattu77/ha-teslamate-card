@@ -20,6 +20,7 @@
  *   entity: device_tracker.car # optional: a small map with the car's current position at the top
  *   map_height: 180            # optional, height of that map in pixels
  *   map_zoom: 15               # optional, its zoom level
+ *   heading_entity: sensor.car_heading  # optional; default: sensor.<tracker name>_heading if it exists
  *   min_width / max_width      # optional
  *
  * Part of ha-teslamate-card, GPL-3.0. Bundles Leaflet 1.9.4 (BSD-2-Clause).
@@ -191,6 +192,9 @@ const STYLE = String.raw`
   .carpin { width: 30px; height: 30px; border-radius: 50%; background: var(--primary-color); border: 3px solid #fff; box-sizing: border-box;
             box-shadow: 0 1px 6px rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; color: #fff; }
   .carpin ha-icon { --mdc-icon-size: 16px; }
+  .carpin.arrow { background: none; border: 0; box-shadow: none; }
+  .carpin.arrow svg { width: 30px; height: 30px; overflow: visible; filter: drop-shadow(0 1px 3px rgba(0,0,0,.55)); transition: transform .4s; }
+  .carpin.arrow path { fill: var(--primary-color); stroke: #fff; stroke-width: 2.5; stroke-linejoin: round; }
   .panel { width: 360px; flex: none; overflow-y: auto; padding: 12px 14px 20px; box-sizing: border-box;
            background: var(--card-background-color, var(--ha-card-background, #fff)); border-left: 1px solid var(--divider-color); }
   @media (max-width: 820px) {
@@ -256,8 +260,10 @@ class TeslaMateDrivesCard extends HTMLElement {
     if (first || !this._built) this._update(true);
     if (this._darkKey !== undefined && this._darkKey !== this._dark()) this._setTiles();
     const ent = this._config && this._config.entity;
-    if (ent && hass.states[ent] !== this._entState) {
+    const hd = ent ? this._headingState() : undefined;
+    if (ent && (hass.states[ent] !== this._entState || hd !== this._hdState)) {
       this._entState = hass.states[ent];
+      this._hdState = hd;
       this._updateMini();
       if (this._mode === "live" && this._fullOpen()) this._renderLive(false);
     }
@@ -490,6 +496,49 @@ class TeslaMateDrivesCard extends HTMLElement {
     this._updateMini(true);
   }
 
+  // the car's heading in degrees (0 = north, clockwise), or null
+  _heading() {
+    const ent = this._config.entity || "";
+    const id = this._config.heading_entity || (ent.startsWith("device_tracker.") ? "sensor." + ent.slice(15) + "_heading" : null);
+    const st = id && this._hass && this._hass.states[id];
+    if (st && num(st.state) !== null) return num(st.state);
+    const a = (this._hass && this._hass.states[ent] && this._hass.states[ent].attributes) || {};
+    return num(a.heading) ?? num(a.course);
+  }
+
+  _headingState() {
+    const ent = this._config.entity || "";
+    const id = this._config.heading_entity || (ent.startsWith("device_tracker.") ? "sensor." + ent.slice(15) + "_heading" : null);
+    return id && this._hass ? this._hass.states[id] : undefined;
+  }
+
+  // an arrow pointing where the car is heading; the car icon when the heading is unknown
+  _carIcon() {
+    const { L } = this._lib;
+    const h = this._heading();
+    const html = h === null
+      ? '<div class="carpin"><ha-icon icon="mdi:car"></ha-icon></div>'
+      : '<div class="carpin arrow"><svg viewBox="0 0 30 30" style="transform: rotate(' + h + 'deg)"><path d="M15 2 L26 27 L15 21 L4 27 Z"/></svg></div>';
+    return L.divIcon({ className: "", html, iconSize: [30, 30], iconAnchor: [15, 15] });
+  }
+
+  // turns an existing marker to the current heading (smoothly), or swaps its icon
+  _turn(marker) {
+    if (!marker) return;
+    const h = this._heading();
+    const svg = marker.getElement() && marker.getElement().querySelector(".carpin.arrow svg");
+    if (h !== null && svg) {
+      // the shorter way round, e.g. 350° to 10° turns by +20°, not -340°
+      const prev = marker._deg ?? h;
+      const deg = prev + ((((h - prev) % 360) + 540) % 360) - 180;
+      marker._deg = deg;
+      svg.style.transform = "rotate(" + deg + "deg)";
+    } else if ((h === null) !== !svg) {
+      marker._deg = h ?? undefined;
+      marker.setIcon(this._carIcon());
+    }
+  }
+
   _updateMini(recenter) {
     const m = this._mini;
     if (!m) return;
@@ -508,8 +557,7 @@ class TeslaMateDrivesCard extends HTMLElement {
     if (lat === null || lon === null) return;
     const ll = [lat, lon];
     if (!this._pin) {
-      const icon = L.divIcon({ className: "", html: '<div class="carpin"><ha-icon icon="mdi:car"></ha-icon></div>', iconSize: [30, 30], iconAnchor: [15, 15] });
-      this._pin = L.marker(ll, { icon, keyboard: false }).addTo(m);
+      this._pin = L.marker(ll, { icon: this._carIcon(), keyboard: false }).addTo(m);
       this._pin.on("click", () => this._openLive());
       m.setView(ll, clamp(num(this._config.map_zoom) ?? 15, 3, 19));
       this._pinAt = ll;
@@ -517,6 +565,7 @@ class TeslaMateDrivesCard extends HTMLElement {
     }
     const moved = this._pinAt && (Math.abs(this._pinAt[0] - lat) > 1e-6 || Math.abs(this._pinAt[1] - lon) > 1e-6);
     this._pin.setLatLng(ll);
+    this._turn(this._pin);
     if (recenter || moved) m.panTo(ll, { animate: true });
     this._pinAt = ll;
   }
@@ -593,19 +642,18 @@ class TeslaMateDrivesCard extends HTMLElement {
     const where = st && !["unknown", "unavailable"].includes(st.state)
       ? (this._hass.formatEntityState ? this._hass.formatEntityState(st) : st.state) : "";
     const when = st && st.last_updated ? this.t("updated") + " " + this.time(st.last_updated) : "";
-    dlg.querySelector(".f2").textContent = [where, when].filter(Boolean).join(" · ");
-    if (recenter) this._layer.clearLayers();
+    dlg.querySelector(".f2").textContent = [where, when].filter(Boolean).join(" · ");    if (recenter) this._layer.clearLayers();
     if (lat === null || lon === null) return;
     const ll = [lat, lon];
     if (recenter || !this._livePin || !this._layer.hasLayer(this._livePin)) {
-      const icon = L.divIcon({ className: "", html: '<div class="carpin"><ha-icon icon="mdi:car"></ha-icon></div>', iconSize: [30, 30], iconAnchor: [15, 15] });
-      this._livePin = L.marker(ll, { icon, keyboard: false }).addTo(this._layer);
+      this._livePin = L.marker(ll, { icon: this._carIcon(), keyboard: false }).addTo(this._layer);
       requestAnimationFrame(() => {
         this._map.invalidateSize();
         this._map.setView(ll, 16);
       });
     } else {
       this._livePin.setLatLng(ll);
+      this._turn(this._livePin);
       this._map.panTo(ll, { animate: true });
     }
   }
