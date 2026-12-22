@@ -173,12 +173,13 @@ const STYLE = String.raw`
   @media (max-width: 520px) { .fbtn[data-a="fs"] { display: none; } .fbtn { width: 36px; height: 36px; } }
   .fbody { flex: 1 1 auto; display: flex; min-height: 0; }
   .map { flex: 1 1 auto; position: relative; min-width: 0; background: #ddd; }
-  .map .lf { position: absolute; inset: 0; background: #e9e9e9; }
+  /* !important: Leaflet sets an inline position: relative on a container it cannot measure */
+  .map .lf { position: absolute !important; inset: 0; background: #e9e9e9; }
   .lf.dark { background: #1b1b1b !important; }
   .lf.dark .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.88) saturate(0.6); }
   .mini { position: relative; height: calc(var(--mh, 180px) * var(--k)); margin: 0 0 calc(6px * var(--k)); border-radius: calc(10px * var(--k));
           overflow: hidden; border: 1px solid var(--divider-color); isolation: isolate; }
-  .mini .lf { position: absolute; inset: 0; background: #e9e9e9; }
+  .mini .lf { position: absolute !important; inset: 0; background: #e9e9e9; }
   .mini .nopos { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 500;
                  color: var(--secondary-text-color); font-size: 0.9em; background: var(--secondary-background-color); }
   .mini .nopos[hidden] { display: none; }
@@ -264,6 +265,8 @@ class TeslaMateDrivesCard extends HTMLElement {
 
   connectedCallback() {
     if (this._hass && this._loaded) this._load();
+    // Home Assistant builds a new card before it puts it on the page (e.g. back from a hidden tab)
+    if (this._lib && !this._mini && this._config && this._config.entity) this._initMini();
     this._timer = setInterval(() => {
       if (document.visibilityState === "visible" && !this._fullOpen()) this._load();
     }, REFRESH_MS);
@@ -444,8 +447,13 @@ class TeslaMateDrivesCard extends HTMLElement {
     dlg.querySelector(".legend").innerHTML = SPEED_BANDS.map(([max, c], i) =>
       '<i style="background:' + c + '"></i>' + (i < SPEED_BANDS.length - 1 ? "<span>" + max + "</span>" : "")).join("") + "<span>km/h</span>";
     this._built = true;
+    // the old maps belonged to the shadow DOM that was just replaced
+    if (this._map) this._map.remove();
+    if (this._ro) this._ro.disconnect();
+    this._map = this._layer = this._tiles = this._livePin = null;
     if (this._mini) this._mini.remove();
     if (this._miniRo) this._miniRo.disconnect();
+    this._miniTiles = null;
     this._mini = null;
     this._pin = null;
     this._pinAt = null;
@@ -470,7 +478,7 @@ class TeslaMateDrivesCard extends HTMLElement {
 
   _initMini() {
     const box = this.shadowRoot && this.shadowRoot.querySelector(".mini .lf");
-    if (!box || this._mini) return;
+    if (!box || this._mini || !this.isConnected) return;
     const { L } = this._lib;
     this._leafletCss();
     this._mini = L.map(box, { zoomControl: false, attributionControl: true, scrollWheelZoom: false, preferCanvas: true });
