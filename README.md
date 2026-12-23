@@ -83,7 +83,9 @@ The maps use OpenStreetMap's standard tiles (darkened in dark mode). Their tile 
 your Home Assistant address as Referer, as OpenStreetMap's tile usage policy requires.
 
 Energy uses TeslaMate's own formula: range used (rated or ideal, as set in TeslaMate) × the car's
-efficiency. Dates are shown in the time zone selected in your Home Assistant profile.
+efficiency. TeslaMate works the efficiency out from charges once two of them agree; until then the
+card uses the same ratio (energy added ÷ range added) over the car's charges so far, and marks
+those values with "≈". Dates are shown in the time zone selected in your Home Assistant profile.
 
 ## License
 

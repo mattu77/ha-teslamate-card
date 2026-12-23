@@ -578,7 +578,7 @@ class TeslaMateDrivesCard extends HTMLElement {
           ["mdi:calendar-range", this.t("last", { n: s.days })],
           ["mdi:map-marker-distance", this.n(s.distance, 0) + " km"],
           ["mdi:car-clock", this.count(s.count)],
-          ["mdi:lightning-bolt", this.n(s.energy, 1) + " kWh"],
+          ["mdi:lightning-bolt", (s.energy_estimated ? "≈ " : "") + this.n(s.energy, 1) + " kWh"],
         ].map(([i, v]) => '<span class="chip"><ha-icon icon="' + i + '"></ha-icon>' + esc(v) + "</span>").join("")
       : "";
     if (this._error) {
@@ -607,7 +607,7 @@ class TeslaMateDrivesCard extends HTMLElement {
         '<div class="mid"><div class="route">' + esc(this.place(d.from)) + '<span class="arr">→</span>' + esc(this.place(d.to)) + "</div>" +
         '<div class="sub">' + esc(this.time(d.start) + "–" + this.time(d.end) + " · " + this.dur(d.duration_min)) + "</div></div>" +
         '<div class="right"><div class="km">' + esc(this.n(d.distance, 1) + " km") + "</div>" +
-        '<div class="e2">' + esc(this.n(d.energy, 1) + " kWh" + (d.efficiency ? " · " + this.n(d.efficiency, 0) + " Wh/km" : "")) + "</div></div></div>"
+        '<div class="e2">' + esc((d.energy_estimated ? "≈ " : "") + this.n(d.energy, 1) + " kWh" + (d.efficiency ? " · " + this.n(d.efficiency, 0) + " Wh/km" : "")) + "</div></div></div>"
       ).join("")
     ).join("");
     this._el.more.hidden = !this._more;
@@ -773,8 +773,8 @@ class TeslaMateDrivesCard extends HTMLElement {
       [this.t("duration"), this.dur(d.duration_min)],
       [this.t("avg"), this.n(d.speed_avg, 0) + " km/h"],
       [this.t("max"), this.n(d.speed_max, 0) + " km/h"],
-      [this.t("energy"), this.n(d.energy, 2) + " kWh"],
-      [this.t("consumption"), this.n(d.efficiency, 0) + " Wh/km"],
+      [this.t("energy"), (d.energy_estimated ? "≈ " : "") + this.n(d.energy, 2) + " kWh"],
+      [this.t("consumption"), (d.energy_estimated ? "≈ " : "") + this.n(d.efficiency, 0) + " Wh/km"],
       [this.t("battery"), bat],
       [this.t("range"), this.n(d.range_used, 1) + " km"],
       [this.t("outside"), this.n(d.outside_temp, 1) + " °C"],

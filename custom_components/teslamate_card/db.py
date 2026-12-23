@@ -23,12 +23,33 @@ DETAIL_POINTS = 1500  # most points sent for one drive's map and charts
 CACHE_SIZE = 64
 _EPOCH = datetime(1970, 1, 1)  # TeslaMate stores naive UTC timestamps
 
+# TeslaMate's efficiency (kWh per km of range) for the car, or, until TeslaMate has worked it out
+# (it needs two charges that agree), the same ratio taken from the car's charges so far: energy
+# added / range added, over charges like the ones TeslaMate uses (over 10 min, ending at <= 95 %).
+# Needs the aliases c (cars) and s (settings).
+_EFFICIENCY = """
+LEFT JOIN LATERAL (
+  SELECT sum(cp.charge_energy_added) / NULLIF(sum(
+           CASE WHEN s.preferred_range::text = 'ideal'
+                THEN cp.end_ideal_range_km - cp.start_ideal_range_km
+                ELSE cp.end_rated_range_km - cp.start_rated_range_km END), 0) AS efficiency
+  FROM charging_processes cp
+  WHERE c.efficiency IS NULL AND cp.car_id = c.id
+    AND cp.duration_min > 10 AND cp.end_battery_level <= 95 AND cp.charge_energy_added > 0
+    AND CASE WHEN s.preferred_range::text = 'ideal'
+             THEN cp.end_ideal_range_km - cp.start_ideal_range_km
+             ELSE cp.end_rated_range_km - cp.start_rated_range_km END > 0
+) fb ON true
+"""
+
 _DRIVE = """
 SELECT d.id, d.car_id, d.start_date, d.end_date, d.distance, d.duration_min,
        d.speed_max, d.power_max, d.power_min, d.outside_temp_avg, d.inside_temp_avg,
        d.ascent, d.descent, d.start_km, d.end_km,
        d.start_rated_range_km, d.end_rated_range_km, d.start_ideal_range_km, d.end_ideal_range_km,
-       c.efficiency, s.preferred_range::text AS preferred_range,
+       COALESCE(c.efficiency, fb.efficiency) AS efficiency,
+       c.efficiency IS NULL AND fb.efficiency IS NOT NULL AS efficiency_estimated,
+       s.preferred_range::text AS preferred_range,
        sg.name AS start_geofence, eg.name AS end_geofence,
        sa.name AS start_name, sa.road AS start_road, sa.house_number AS start_house,
        sa.city AS start_city, sa.display_name AS start_display,
@@ -39,6 +60,7 @@ SELECT d.id, d.car_id, d.start_date, d.end_date, d.distance, d.duration_min,
 FROM drives d
 JOIN cars c ON c.id = d.car_id
 LEFT JOIN LATERAL (SELECT preferred_range FROM settings ORDER BY id LIMIT 1) s ON true
+""" + _EFFICIENCY + """
 LEFT JOIN geofences sg ON sg.id = d.start_geofence_id
 LEFT JOIN geofences eg ON eg.id = d.end_geofence_id
 LEFT JOIN addresses sa ON sa.id = d.start_address_id
@@ -78,18 +100,25 @@ def _place(row: asyncpg.Record, side: str) -> dict[str, Any]:
     }
 
 
+def _set_energy(drive: dict[str, Any], efficiency: float | None, estimated: bool) -> None:
+    """Energy and consumption from the range used and the car's efficiency."""
+    range_used, distance = drive["range_used"], drive["distance"]
+    energy = range_used * efficiency if range_used is not None and efficiency else None
+    if energy is not None and energy < 0:
+        energy = 0.0
+    drive["energy"] = energy
+    drive["efficiency"] = energy * 1000 / distance if energy is not None and distance else None
+    drive["energy_estimated"] = bool(estimated) and energy is not None
+
+
 def _drive(row: asyncpg.Record) -> dict[str, Any]:
     ideal = row["preferred_range"] == "ideal"
     start_range = _f(row["start_ideal_range_km" if ideal else "start_rated_range_km"])
     end_range = _f(row["end_ideal_range_km" if ideal else "end_rated_range_km"])
-    efficiency = _f(row["efficiency"])
     distance = _f(row["distance"])
     duration = row["duration_min"]
     range_used = start_range - end_range if start_range is not None and end_range is not None else None
-    energy = range_used * efficiency if range_used is not None and efficiency else None
-    if energy is not None and energy < 0:
-        energy = 0.0
-    return {
+    drive = {
         "id": row["id"],
         "car_id": row["car_id"],
         "start": _iso(row["start_date"]),
@@ -109,13 +138,13 @@ def _drive(row: asyncpg.Record) -> dict[str, Any]:
         "range_start": start_range,
         "range_end": end_range,
         "range_used": range_used,
-        "energy": energy,
-        "efficiency": energy * 1000 / distance if energy is not None and distance else None,
         "battery_start": row["start_battery"],
         "battery_end": row["end_battery"],
         "from": _place(row, "start"),
         "to": _place(row, "end"),
     }
+    _set_energy(drive, _f(row["efficiency"]), row["efficiency_estimated"])
+    return drive
 
 
 def _thin(rows: list, limit: int) -> list:
@@ -224,10 +253,13 @@ class TeslaMateDB:
                            COALESCE(sum(d.duration_min), 0) AS duration_min,
                            COALESCE(sum(GREATEST(0, CASE WHEN s.preferred_range::text = 'ideal'
                                  THEN d.start_ideal_range_km - d.end_ideal_range_km
-                                 ELSE d.start_rated_range_km - d.end_rated_range_km END) * c.efficiency), 0) AS energy
+                                 ELSE d.start_rated_range_km - d.end_rated_range_km END)
+                                 * COALESCE(c.efficiency, fb.efficiency)), 0) AS energy,
+                           bool_or(c.efficiency IS NULL AND fb.efficiency IS NOT NULL) AS estimated
                     FROM drives d
                     JOIN cars c ON c.id = d.car_id
                     LEFT JOIN LATERAL (SELECT preferred_range FROM settings ORDER BY id LIMIT 1) s ON true
+                    """ + _EFFICIENCY + """
                     WHERE d.car_id = $1 AND d.end_date IS NOT NULL
                       AND d.start_date >= (now() AT TIME ZONE 'UTC') - make_interval(days => $2)
                     """,
@@ -240,6 +272,7 @@ class TeslaMateDB:
                     "distance": _f(summary["distance"]),
                     "duration_min": _f(summary["duration_min"]),
                     "energy": _f(summary["energy"]),
+                    "energy_estimated": bool(summary["estimated"]),
                 }
             return result
 
@@ -254,6 +287,16 @@ class TeslaMateDB:
             base = self._details.get(drive_id)
             if base is not None:
                 self._details.move_to_end(drive_id)
+                # the drive doesn't change, but the car's efficiency can (after a charge)
+                eff = await conn.fetchrow(
+                    "SELECT COALESCE(c.efficiency, fb.efficiency) AS efficiency, "
+                    "c.efficiency IS NULL AND fb.efficiency IS NOT NULL AS estimated "
+                    "FROM cars c LEFT JOIN LATERAL (SELECT preferred_range FROM settings "
+                    "ORDER BY id LIMIT 1) s ON true " + _EFFICIENCY + " WHERE c.id = $1",
+                    base["car_id"],
+                )
+                if eff is not None:
+                    _set_energy(base, _f(eff["efficiency"]), eff["estimated"])
             else:
                 row = await conn.fetchrow(f"{_DRIVE} WHERE d.id = $1", drive_id)
                 if row is None:
