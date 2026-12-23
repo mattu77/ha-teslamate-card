@@ -823,7 +823,8 @@ class TeslaMateDrivesCard extends HTMLElement {
       };
       svg.addEventListener("pointermove", move);
       svg.addEventListener("pointerdown", move);
-      svg.addEventListener("pointerleave", () => this._hover(null, readout));
+      // a mouse leaving the chart hides the marker; after a touch it stays where the finger left it
+      svg.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") this._hover(null, readout); });
     });
   }
 
@@ -862,7 +863,7 @@ class TeslaMateDrivesCard extends HTMLElement {
     const lines = dlg.querySelectorAll(".chart .cur");
     if (i === null || !p) {
       lines.forEach((l) => l.setAttribute("x1", "-10") || l.setAttribute("x2", "-10"));
-      if (this._cursor) this._cursor.remove();
+      if (this._cursor) this._layer.removeLayer(this._cursor);
       readout.textContent = "";
       return;
     }
@@ -873,7 +874,7 @@ class TeslaMateDrivesCard extends HTMLElement {
     });
     if (this._cursor) {
       this._cursor.setLatLng([p.lat[i], p.lon[i]]);
-      if (!this._layer.hasLayer(this._cursor)) this._cursor.addTo(this._layer);
+      if (!this._map.hasLayer(this._cursor)) this._layer.addLayer(this._cursor);
       const b = bearingAt(p, i);
       const svg = this._cursor.getElement() && this._cursor.getElement().querySelector("svg");
       if (svg && b !== null) svg.style.transform = "rotate(" + b.toFixed(0) + "deg)";
