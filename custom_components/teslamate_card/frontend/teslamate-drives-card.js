@@ -194,6 +194,7 @@ const STYLE = String.raw`
   .carpin ha-icon { --mdc-icon-size: 16px; }
   .carpin.arrow { background: none; border: 0; box-shadow: none; }
   .carpin.arrow svg { width: 30px; height: 30px; overflow: visible; filter: drop-shadow(0 1px 3px rgba(0,0,0,.55)); transition: transform .4s; }
+  .carpin.arrow.scrub svg { transition: none; }
   .carpin.arrow path { fill: var(--primary-color); stroke: #fff; stroke-width: 2.5; stroke-linejoin: round; }
   .panel { width: 360px; flex: none; overflow-y: auto; padding: 12px 14px 20px; box-sizing: border-box;
            background: var(--card-background-color, var(--ha-card-background, #fff)); border-left: 1px solid var(--divider-color); }
@@ -231,6 +232,22 @@ const STYLE = String.raw`
   dialog.live .panel, dialog.live .legend, dialog.live .fbtn[data-a="older"], dialog.live .fbtn[data-a="newer"] { display: none; }
   .mini .lf { cursor: pointer; }
 `;
+
+// the direction of travel at point i of a drive (degrees from north, clockwise): from a point a
+// little behind to one a little ahead, skipping the ones too close together to give a direction
+function bearingAt(p, i) {
+  const n = p.lat.length;
+  const far = (a, b) => Math.abs(p.lat[a] - p.lat[b]) + Math.abs(p.lon[a] - p.lon[b]) * 0.6 > 0.00008; // ~ 9 m
+  let a = i, b = i;
+  while (b < n - 1 && !far(i, b)) b++;
+  while (a > 0 && !far(a, i)) a--;
+  if (!far(a, b)) return null;
+  const rad = Math.PI / 180;
+  const f1 = p.lat[a] * rad, f2 = p.lat[b] * rad, dl = (p.lon[b] - p.lon[a]) * rad;
+  const y = Math.sin(dl) * Math.cos(f2);
+  const x = Math.cos(f1) * Math.sin(f2) - Math.sin(f1) * Math.cos(f2) * Math.cos(dl);
+  return (Math.atan2(y, x) / rad + 360) % 360;
+}
 
 class TeslaMateDrivesCard extends HTMLElement {
   static getStubConfig() {
@@ -758,7 +775,10 @@ class TeslaMateDrivesCard extends HTMLElement {
         L.circleMarker(ll, { radius: 8, color: "#fff", weight: 3, fillColor: fill, fillOpacity: 1 }).bindTooltip(label).addTo(this._layer);
       pin(latlngs[0], "#43a047", this.t("from") + ": " + this.place(d.from) + " · " + this.time(d.start));
       pin(latlngs[latlngs.length - 1], "#e53935", this.t("to") + ": " + this.place(d.to) + " · " + this.time(d.end));
-      this._cursor = L.circleMarker(latlngs[0], { radius: 7, color: "#fff", weight: 2, fillColor: "#212121", fillOpacity: 1, interactive: false });
+      this._cursor = L.marker(latlngs[0], {
+        icon: L.divIcon({ className: "", html: '<div class="carpin arrow scrub"><svg viewBox="0 0 30 30"><path d="M15 2 L26 27 L15 21 L4 27 Z"/></svg></div>', iconSize: [30, 30], iconAnchor: [15, 15] }),
+        interactive: false, keyboard: false, zIndexOffset: 1000,
+      });
       requestAnimationFrame(() => {
         this._map.invalidateSize();
         this._map.fitBounds(L.latLngBounds(latlngs), { padding: [36, 36], maxZoom: 16 });
@@ -854,6 +874,9 @@ class TeslaMateDrivesCard extends HTMLElement {
     if (this._cursor) {
       this._cursor.setLatLng([p.lat[i], p.lon[i]]);
       if (!this._layer.hasLayer(this._cursor)) this._cursor.addTo(this._layer);
+      const b = bearingAt(p, i);
+      const svg = this._cursor.getElement() && this._cursor.getElement().querySelector("svg");
+      if (svg && b !== null) svg.style.transform = "rotate(" + b.toFixed(0) + "deg)";
     }
     const parts = [this.time(new Date(p.t[i] * 1000).toISOString())];
     if (p.speed[i] !== null) parts.push(this.n(p.speed[i], 0) + " km/h");
